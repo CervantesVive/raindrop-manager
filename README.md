@@ -51,6 +51,20 @@ uv run curate status        # run the installed entry point
 
 Plain `python src/curate.py <command>` still works too — there are no dependencies to install.
 
+### Tests
+
+The test suite is stdlib-only (`unittest`) and mocks the network, so it needs no tokens and no
+extra dependencies:
+
+```bash
+python -m unittest discover -s tests
+# or:
+uv run python -m unittest discover -s tests
+```
+
+It covers the failure modes — HTTP/network errors, malformed LLM responses, per-item write
+resilience, and state-file robustness.
+
 ## Configuration
 
 Set these environment variables:

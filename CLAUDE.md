@@ -23,7 +23,7 @@ src/curate.py          the entire application (CLI + API clients + LLM batching)
 
 - `src/curate.py` is the only source file. If you add features, they almost certainly belong here.
 - `.curator_state.json` is created/updated at runtime. It is not source — it's git-ignored local state.
-- No tests, no `requirements.txt`, no CI.
+- Stdlib-only `unittest` suite under `tests/`; no `requirements.txt`, no CI.
 
 ## Runtime & dependencies
 
@@ -135,7 +135,25 @@ When editing `src/curate.py`, match the existing style:
 - Guard required env vars with `_check_env(...)` at the start of each command handler.
 - Print progress to stdout, errors to stderr; exit non-zero via `sys.exit(1)` on missing config.
 - Preserve the courtesy `time.sleep(...)` rate limits when adding API calls.
-- LLM output is untrusted text: keep tolerating markdown-fenced JSON as `llm_tag` does.
+- LLM output is untrusted text: keep tolerating markdown-fenced JSON as `llm_tag` does, validate
+  its shape (a JSON array), and filter each suggestion through `_valid_entry` before writing.
+- **Error handling.** API/network failures raise `CurateError` (with a `.status` HTTP code when
+  applicable) carrying an actionable, user-facing message; `main()` catches it, prints `Error: …`,
+  and exits 1 — never let a bare traceback escape. Malformed LLM replies raise `LLMResponseError`,
+  which `batch_curate` catches per-batch so one bad batch doesn't kill the run. Item-level write
+  failures (400/404) are skipped in `_apply_entry`; systemic ones (auth/rate/network) re-raise.
+  Add new HTTP status hints in `_http_hint`.
+
+## Tests
+
+```bash
+python -m unittest discover -s tests      # or: uv run python -m unittest discover -s tests
+```
+
+`tests/test_curate.py` is stdlib-only (`unittest` + `unittest.mock`) — it inserts `src/` on
+`sys.path`, mocks `urllib.request.urlopen`, and never hits the network. It covers the failure
+modes: HTTP/network errors, malformed LLM output, per-item write resilience, and state-file
+robustness. Run it before committing changes to `src/curate.py`.
 
 ## Gotchas for editors
 
@@ -147,5 +165,6 @@ When editing `src/curate.py`, match the existing style:
   with an error if neither exists — run `full` first.
 - **Timestamp comparison is string-based.** `fetch_changed` compares `lastUpdate` as ISO strings;
   this only works because ISO-8601 is lexicographically sortable. Keep that format if you touch it.
-- **No automated tests.** Verify changes by running against a real `RAINDROP_TOKEN` with
-  `--dry-run` (for `full`/`incremental`) or without `--apply` (for `dedupe`) before doing real writes.
+- **Tests mock the network.** The `unittest` suite never makes real API calls; still verify
+  behavioral changes against a real `RAINDROP_TOKEN` with `--dry-run` (for `full`/`incremental`)
+  or without `--apply` (for `dedupe`) before doing real writes.

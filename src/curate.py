@@ -66,19 +66,62 @@ PER_PAGE = 50  # Raindrop max
 BATCH_SIZE = 20  # bookmarks per LLM call
 
 
+# ── errors ────────────────────────────────────────────────────────────────────
+
+class CurateError(Exception):
+    """Fatal, user-facing error with an actionable message; caught in main().
+
+    `status` carries the HTTP status code when the error came from an API, so
+    callers can distinguish item-level failures (e.g. 404) from systemic ones.
+    """
+
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
+
+
+class LLMResponseError(Exception):
+    """The LLM replied but its content wasn't the JSON array we expected.
+
+    Non-fatal: a single bad batch is skipped so the rest of the run proceeds.
+    """
+
+
+def _http_hint(service, code, detail, token_var):
+    """Translate an HTTP status into an actionable one-liner for the user."""
+    hints = {
+        400: f"{service} rejected the request (400 Bad Request).",
+        401: f"{service} rejected the request (401 Unauthorized). Check that {token_var} is set and valid.",
+        403: f"{service} denied the request (403 Forbidden). Check {token_var}'s permissions.",
+        404: f"{service} resource not found (404).",
+        429: f"{service} rate limit hit (429). Wait a bit and try again.",
+    }
+    base = hints.get(code, f"{service} API error {code}.")
+    detail = (detail or "").strip()
+    return f"{base}\n  Response: {detail[:500]}" if detail else base
+
+
 # ── state ─────────────────────────────────────────────────────────────────────
 
 def load_state():
     try:
         with open(STATE_PATH) as f:
-            return json.load(f)
+            data = json.load(f)
     except (FileNotFoundError, json.JSONDecodeError):
         return {"last_full": None, "last_incremental": None}
+    if not isinstance(data, dict):
+        print(f"State file {STATE_PATH} is malformed (not an object); ignoring it.", file=sys.stderr)
+        return {"last_full": None, "last_incremental": None}
+    return data
 
 
 def save_state(state):
-    with open(STATE_PATH, "w") as f:
-        json.dump(state, f, indent=2)
+    try:
+        with open(STATE_PATH, "w") as f:
+            json.dump(state, f, indent=2)
+    except OSError as e:
+        raise CurateError(f"Could not write state file {STATE_PATH}: {e}. "
+                          "Set CURATOR_STATE to a writable path.")
 
 
 # ── http helpers ──────────────────────────────────────────────────────────────
@@ -94,9 +137,11 @@ def raindrop(path, method="GET", body=None):
         with urllib.request.urlopen(req) as resp:
             return json.loads(resp.read())
     except urllib.error.HTTPError as e:
-        body = e.read().decode(errors="replace")
-        print(f"Raindrop API error {e.code}: {body}", file=sys.stderr)
-        raise
+        detail = e.read().decode(errors="replace")
+        raise CurateError(_http_hint("Raindrop", e.code, detail, "RAINDROP_TOKEN"), status=e.code)
+    except urllib.error.URLError as e:
+        raise CurateError(f"Could not reach the Raindrop API at {RAINDROP_BASE}: {e.reason}. "
+                          "Check your network connection.")
 
 
 def llm_tag(messages):
@@ -110,17 +155,30 @@ def llm_tag(messages):
     try:
         with urllib.request.urlopen(req) as resp:
             result = json.loads(resp.read())
-            raw = result["choices"][0]["message"]["content"]
-            # tolerate markdown fences
-            if raw.startswith("```"):
-                raw = raw.split("\n", 1)[1]
-                if raw.endswith("```"):
-                    raw = raw[:-3].strip()
-            return json.loads(raw)
     except urllib.error.HTTPError as e:
-        body = e.read().decode(errors="replace")
-        print(f"LLM API error {e.code}: {body}", file=sys.stderr)
-        raise
+        detail = e.read().decode(errors="replace")
+        raise CurateError(_http_hint("LLM", e.code, detail, "OPENAI_API_KEY"), status=e.code)
+    except urllib.error.URLError as e:
+        raise CurateError(f"Could not reach the LLM API at {OPENAI_BASE}: {e.reason}. "
+                          "Check your network connection or OPENAI_BASE_URL.")
+
+    # response body is untrusted — validate its shape before use
+    try:
+        raw = result["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError):
+        raise LLMResponseError(f"unexpected response shape: {json.dumps(result)[:200]}")
+    # tolerate markdown fences
+    if raw.startswith("```"):
+        raw = raw.split("\n", 1)[1] if "\n" in raw else raw[3:]
+        if raw.endswith("```"):
+            raw = raw[:-3].strip()
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise LLMResponseError(f"content was not valid JSON: {e}")
+    if not isinstance(parsed, list):
+        raise LLMResponseError(f"expected a JSON array, got {type(parsed).__name__}")
+    return parsed
 
 
 # ── raindrop data ─────────────────────────────────────────────────────────────
@@ -189,8 +247,17 @@ Bookmarks:
 {bookmarks}"""
 
 
+def _valid_entry(entry):
+    """True if an LLM suggestion has the fields the writers require."""
+    return isinstance(entry, dict) and "id" in entry and isinstance(entry.get("tags"), list)
+
+
 def batch_curate(items, collections):
-    """Send batches to LLM, yield {id, tags[], collection} for each bookmark."""
+    """Send batches to LLM, yield validated {id, tags[], collection} for each bookmark.
+
+    A batch whose reply can't be parsed (LLMResponseError) is skipped so the run
+    continues; systemic failures (CurateError: auth, network, rate limit) propagate.
+    """
     coll_list = ", ".join(collections.values())
     for i in range(0, len(items), BATCH_SIZE):
         batch = items[i : i + BATCH_SIZE]
@@ -203,10 +270,15 @@ def batch_curate(items, collections):
         messages = [{"role": "user", "content": prompt}]
         try:
             suggestions = llm_tag(messages)
-            for entry in suggestions:
-                yield entry
-        except Exception as e:
-            print(f"  batch failed: {e}", file=sys.stderr)
+        except LLMResponseError as e:
+            print(f"  batch {i // BATCH_SIZE + 1} skipped (bad LLM reply): {e}", file=sys.stderr)
+            time.sleep(1)
+            continue
+        for entry in suggestions:
+            if not _valid_entry(entry):
+                print(f"  skipping malformed suggestion: {entry!r}", file=sys.stderr)
+                continue
+            yield entry
         time.sleep(1)  # rate limit
 
 
@@ -222,6 +294,31 @@ def _check_env(*vars):
     if missing:
         print(f"Missing env: {', '.join(missing)}", file=sys.stderr)
         sys.exit(1)
+
+
+def _apply_entry(entry, collections, dry_run):
+    """Apply one LLM suggestion to its bookmark; return True if written.
+
+    Item-level API failures (bad or deleted id -> 400/404) are logged and skipped
+    so one hallucinated id can't abort the run; systemic failures re-raise.
+    """
+    bid = entry["id"]
+    tags = [t for t in entry["tags"] if t not in ("reprocess", "final")]
+    collection_name = entry.get("collection", "")
+    collection_id = next((cid for cid, cname in collections.items() if cname == collection_name), None)
+
+    if dry_run:
+        print(f"  [{bid}] tags={tags} collection={collection_name}")
+        return False
+    try:
+        update_bookmark(bid, tags=tags, collection_id=collection_id)
+    except CurateError as e:
+        if e.status in (400, 404):
+            print(f"  [{bid}] ✗ skipped ({e.status}): {e}", file=sys.stderr)
+            return False
+        raise
+    print(f"  [{bid}] ✓ {', '.join(tags)}")
+    return True
 
 
 def cmd_full(args):
@@ -240,18 +337,9 @@ def cmd_full(args):
 
     applied = 0
     for entry in batch_curate(targets, collections):
-        bid = entry["id"]
-        tags = [t for t in entry["tags"] if t not in ("reprocess", "final")]
-        collection_name = entry.get("collection", "")
-        collection_id = next((cid for cid, cname in collections.items() if cname == collection_name), None)
-
-        if args.dry_run:
-            print(f"  [{bid}] tags={tags} collection={collection_name}")
-        else:
-            update_bookmark(bid, tags=tags, collection_id=collection_id)
-            # remove reprocess tag by writing the new tag list
+        # writing the LLM's tag list back implicitly drops the reprocess tag
+        if _apply_entry(entry, collections, args.dry_run):
             applied += 1
-            print(f"  [{bid}] ✓ {', '.join(tags)}")
 
     if not args.dry_run:
         state = load_state()
@@ -278,17 +366,8 @@ def cmd_incremental(args):
     print(f"Curating {len(items)} changed bookmarks...")
     applied = 0
     for entry in batch_curate(items, collections):
-        bid = entry["id"]
-        tags = [t for t in entry["tags"] if t not in ("reprocess", "final")]
-        collection_name = entry.get("collection", "")
-        collection_id = next((cid for cid, cname in collections.items() if cname == collection_name), None)
-
-        if args.dry_run:
-            print(f"  [{bid}] tags={tags} collection={collection_name}")
-        else:
-            update_bookmark(bid, tags=tags, collection_id=collection_id)
+        if _apply_entry(entry, collections, args.dry_run):
             applied += 1
-            print(f"  [{bid}] ✓ {', '.join(tags)}")
 
     if not args.dry_run:
         state["last_incremental"] = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
@@ -367,7 +446,14 @@ def main():
         parser.print_help()
         sys.exit(1)
 
-    args.func(args)
+    try:
+        args.func(args)
+    except CurateError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        print("\nInterrupted.", file=sys.stderr)
+        sys.exit(130)
 
 
 if __name__ == "__main__":
