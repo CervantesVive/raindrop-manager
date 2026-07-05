@@ -1,0 +1,13 @@
+# runtime state (last-run timestamps)
+.curator_state.json
+
+# python build / packaging artifacts
+__pycache__/
+*.pyc
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# uv / venv
+.venv/

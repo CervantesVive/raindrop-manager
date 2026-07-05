@@ -1,0 +1,35 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "raindrop-manager"
+version = "0.1.0"
+description = "Curate a Raindrop.io bookmark collection with an LLM — tag, categorize, and dedupe."
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+authors = [{ name = "raindrop-manager" }]
+keywords = ["raindrop", "bookmarks", "llm", "curation", "cli"]
+classifiers = [
+    "Environment :: Console",
+    "Programming Language :: Python :: 3",
+    "Topic :: Utilities",
+]
+# Standard library only — keeping it dependency-free is a design goal.
+dependencies = []
+
+[project.scripts]
+curate = "curate:main"
+
+[project.urls]
+Repository = "https://github.com/cervantesvive/raindrop-manager"
+
+# src/curate.py is a single top-level module; strip the `src/` prefix so it
+# installs as the importable module `curate` (which the `curate` script targets).
+[tool.hatch.build.targets.wheel]
+only-include = ["src/curate.py"]
+sources = ["src"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/curate.py", "README.md", "CLAUDE.md", "pyproject.toml"]

@@ -14,21 +14,46 @@ back to each bookmark. It also finds and removes exact URL duplicates. The whole
 
 ```
 CLAUDE.md              this file
+README.md              user-facing install/usage docs (uv-focused)
+pyproject.toml         packaging: hatchling build + `curate` entry point (installable via uv)
+.gitignore             ignores .curator_state.json and build artifacts
 src/curate.py          the entire application (CLI + API clients + LLM batching)
-.curator_state.json    generated at repo root on first run; holds last-run timestamps
+.curator_state.json    generated on first run; holds last-run timestamps
 ```
 
 - `src/curate.py` is the only source file. If you add features, they almost certainly belong here.
-- `.curator_state.json` is created/updated at runtime (repo root). It is not source — treat it as
-  local state (a good candidate for `.gitignore`).
-- No tests, no `requirements.txt`, no packaging, no CI.
+- `.curator_state.json` is created/updated at runtime. It is not source — it's git-ignored local state.
+- No tests, no `requirements.txt`, no CI.
 
 ## Runtime & dependencies
 
-- **Python 3** (developed against 3.11; uses no version-specific features).
+- **Python 3** (developed against 3.11; `requires-python = ">=3.9"`; uses no version-specific features).
 - **Standard library only** — HTTP is done with `urllib.request`, not `requests`. Do not add
   third-party dependencies without a strong reason; keeping it dependency-free is a design goal.
-- No virtualenv or install step required: `python src/curate.py <command>`.
+  If you ever do add one, list it in both `pyproject.toml` `[project].dependencies` and the
+  PEP 723 `# /// script` block at the top of `src/curate.py`.
+- No install step is strictly required: `python src/curate.py <command>` still works.
+
+## Packaging & install (uv)
+
+The tool is packaged so it installs via [uv](https://docs.astral.sh/uv/):
+
+- `pyproject.toml` uses the **hatchling** backend. `src/curate.py` is a single top-level module;
+  `[tool.hatch.build.targets.wheel]` sets `only-include = ["src/curate.py"]` + `sources = ["src"]`
+  so it installs as the importable module `curate`.
+- `[project.scripts]` maps `curate = "curate:main"`, so installing exposes a `curate` command.
+- `src/curate.py` also carries a PEP 723 `# /// script` header, so `uv run src/curate.py ...`
+  works without any install.
+
+```bash
+uv tool install .          # install the `curate` command onto PATH
+uv run src/curate.py full  # run from a checkout, no install
+uv build                   # build wheel + sdist into dist/
+```
+
+When editing packaging: keep the module top-level (don't move `curate.py` into a package dir
+without updating `sources`/entry point), and keep the `curate:main` entry point valid — `main()`
+must stay the module-level CLI entry.
 
 ## Running the curator
 
@@ -38,14 +63,15 @@ export RAINDROP_TOKEN=...           # required: Raindrop.io API token
 export OPENAI_API_KEY=...           # required for curation (full/incremental); unused by dedupe/status
 export OPENAI_BASE_URL=...          # optional: defaults to https://opencode.ai/zen/go/v1
 export CURATE_MODEL=...             # optional: defaults to deepseek-v4-pro
+export CURATOR_STATE=...            # optional: override the state file path
 
-# Commands
-python src/curate.py full                  # curate reprocess-tagged bookmarks (or all with --all)
-python src/curate.py full --all --dry-run  # preview what would change for every bookmark
-python src/curate.py incremental           # curate bookmarks changed since last run
-python src/curate.py dedupe                # report duplicate URLs (no writes)
-python src/curate.py dedupe --apply        # delete older duplicates, keep newest
-python src/curate.py status                # show last run timestamps and LLM config
+# Commands (installed: `curate ...`; from a checkout: `uv run src/curate.py ...`)
+curate full                  # curate reprocess-tagged bookmarks (or all with --all)
+curate full --all --dry-run  # preview what would change for every bookmark
+curate incremental           # curate bookmarks changed since last run
+curate dedupe                # report duplicate URLs (no writes)
+curate dedupe --apply        # delete older duplicates, keep newest
+curate status                # show last run timestamps and LLM config
 ```
 
 Flags:

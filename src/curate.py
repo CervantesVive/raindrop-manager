@@ -1,23 +1,33 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.9"
+# dependencies = []
+# ///
 """Raindrop.io AI curator — tag and categorize bookmarks via LLM.
 
-Usage:
-  python src/curate.py full          — all bookmarks
-  python src/curate.py incremental   — changed since last full run
-  python src/curate.py dedupe        — find exact URL dupes
-  python src/curate.py status        — show state
+Usage (installed via uv — `uv tool install .` gives a `curate` command):
+  curate full          — all bookmarks
+  curate incremental   — changed since last full run
+  curate dedupe        — find exact URL dupes
+  curate status        — show state
+
+Usage (from a source checkout, no install):
+  uv run src/curate.py full
+  python src/curate.py full
 
 Env:
   RAINDROP_TOKEN               required
   OPENAI_API_KEY               default LLM key
   OPENAI_BASE_URL              default https://opencode.ai/zen/go/v1
   CURATE_MODEL                 default deepseek-v4-pro
+  CURATOR_STATE                override the state file path
 
 Tags that control behavior:
   reprocess   — curate me (removed after processing)
   final       — skip forever, never modify
 
-State file:  .curator_state.json  (created in repo root)
+State file:  .curator_state.json  (repo root in a checkout, else ~/.curator_state.json;
+             override with CURATOR_STATE)
 """
 
 import argparse
@@ -30,7 +40,18 @@ import urllib.request
 
 # ── config ────────────────────────────────────────────────────────────────────
 
-STATE_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), ".curator_state.json")
+def _default_state_path():
+    """Resolve the state file: env override, repo root in a checkout, else home dir."""
+    override = os.environ.get("CURATOR_STATE")
+    if override:
+        return os.path.expanduser(override)
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if os.path.isdir(os.path.join(repo_root, ".git")):
+        return os.path.join(repo_root, ".curator_state.json")
+    return os.path.join(os.path.expanduser("~"), ".curator_state.json")
+
+
+STATE_PATH = _default_state_path()
 
 RAINDROP_BASE = "https://api.raindrop.io/rest/v1"
 RAINDROP_TOKEN = os.environ.get("RAINDROP_TOKEN", "")
