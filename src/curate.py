@@ -348,10 +348,21 @@ def cmd_full(args):
     print(f"\nApplied: {applied}" + (" (dry-run)" if args.dry_run else ""))
 
 
+def _incremental_cutoff(state):
+    """Most recent run timestamp to use as the incremental cutoff (None if never run).
+
+    Uses max(), not first-truthy: once a full run exists, later incremental runs
+    must still advance the window from where the previous run left off. Safe as a
+    string compare — timestamps are fixed-width UTC ISO, lexicographically ordered.
+    """
+    stamps = [t for t in (state.get("last_full"), state.get("last_incremental")) if t]
+    return max(stamps) if stamps else None
+
+
 def cmd_incremental(args):
     _check_env("RAINDROP_TOKEN", "OPENAI_KEY")
     state = load_state()
-    last = state.get("last_full") or state.get("last_incremental")
+    last = _incremental_cutoff(state)
     if not last:
         print("No previous run found. Run 'full' first.", file=sys.stderr)
         sys.exit(1)

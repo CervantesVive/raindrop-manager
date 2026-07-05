@@ -199,6 +199,45 @@ class TestPerItemWriteResilience(unittest.TestCase):
             self._run_cmd_full(side_effect)
 
 
+# ── incremental cutoff advances across repeated runs ─────────────────────────────
+
+class TestIncrementalCutoff(unittest.TestCase):
+    def test_none_when_never_run(self):
+        self.assertIsNone(curate._incremental_cutoff({}))
+        self.assertIsNone(curate._incremental_cutoff({"last_full": None, "last_incremental": None}))
+
+    def test_uses_full_when_only_full(self):
+        self.assertEqual(curate._incremental_cutoff({"last_full": "2024-01-01T00:00:00"}),
+                         "2024-01-01T00:00:00")
+
+    def test_uses_incremental_when_only_incremental(self):
+        self.assertEqual(curate._incremental_cutoff({"last_incremental": "2024-02-01T00:00:00"}),
+                         "2024-02-01T00:00:00")
+
+    def test_picks_most_recent_not_first_truthy(self):
+        # the bug: a later incremental must win over an earlier full run
+        state = {"last_full": "2024-01-01T00:00:00", "last_incremental": "2024-03-01T00:00:00"}
+        self.assertEqual(curate._incremental_cutoff(state), "2024-03-01T00:00:00")
+
+    def test_full_wins_when_it_is_the_more_recent(self):
+        state = {"last_full": "2024-05-01T00:00:00", "last_incremental": "2024-03-01T00:00:00"}
+        self.assertEqual(curate._incremental_cutoff(state), "2024-05-01T00:00:00")
+
+
+class TestIncrementalRunAdvancesWindow(unittest.TestCase):
+    def test_second_run_uses_last_incremental_as_cutoff(self):
+        # after a full (T0) + one incremental (T1>T0), the next run must scan from T1
+        state = {"last_full": "2024-01-01T00:00:00", "last_incremental": "2024-03-01T00:00:00"}
+        args = mock.Mock(all=False, dry_run=True)
+        with mock.patch("curate.RAINDROP_TOKEN", "t"), \
+             mock.patch("curate.OPENAI_KEY", "k"), \
+             mock.patch("curate.load_state", return_value=state), \
+             mock.patch("curate.fetch_collections", return_value={}), \
+             mock.patch("curate.fetch_changed", return_value=[]) as fc:
+            curate.cmd_incremental(args)
+        fc.assert_called_once_with("2024-03-01T00:00:00")
+
+
 # ── gap 5: state file + interrupt robustness ─────────────────────────────────────
 
 class TestStateRobustness(unittest.TestCase):

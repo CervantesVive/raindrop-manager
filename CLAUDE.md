@@ -161,8 +161,10 @@ robustness. Run it before committing changes to `src/curate.py`.
   collection *name* to an id via `fetch_collections`. If the name is unknown (e.g. the prompt's
   fallback `"Unsorted"`, which is not a real user collection), `collection_id` is `None` and the
   collection is silently left unchanged — only tags update.
-- **`incremental` requires a prior run.** It reads `last_full` (or `last_incremental`) and exits
-  with an error if neither exists — run `full` first.
+- **`incremental` requires a prior run.** `_incremental_cutoff` takes `max(last_full,
+  last_incremental)` and exits with an error if neither exists — run `full` first. Using `max`
+  (not first-truthy `or`) means the cutoff advances across repeated incremental runs instead of
+  being pinned to the last full run.
 - **Timestamp comparison is string-based.** `fetch_changed` compares `lastUpdate` as ISO strings;
   this only works because ISO-8601 is lexicographically sortable. Keep that format if you touch it.
 - **Tests mock the network.** The `unittest` suite never makes real API calls; still verify
