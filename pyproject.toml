@@ -32,4 +32,4 @@ only-include = ["src/curate.py"]
 sources = ["src"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src/curate.py", "README.md", "CLAUDE.md", "pyproject.toml"]
+include = ["src/curate.py", "README.md", "CLAUDE.md", "LICENSE", "pyproject.toml"]
